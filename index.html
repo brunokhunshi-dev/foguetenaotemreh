@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ponto de Embreagem 3D — Simulador de Câmbio Manual</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Start / Title Overlay -->
+    <div id="start-overlay" class="overlay">
+      <div class="start-card">
+        <div class="badge">SIMULADOR 3D DE CÂMBIO MANUAL</div>
+        <h1>Ponto de Embreagem 3D</h1>
+        <p class="subtitle">
+          Treine coordenação motora de embreagem, saída de ré na guia da calçada,
+          parada no semáforo, troca de marchas no mouse e controle na ladeira.
+        </p>
+
+        <div class="controls-grid">
+          <div class="control-group">
+            <h3>Pedais e Volante (Teclado)</h3>
+            <ul>
+              <li><kbd>Shift</kbd> — Pisar fundo na embreagem (100%)</li>
+              <li><strong>Scroll do Mouse</strong> ou <kbd>Q</kbd>/<kbd>E</kbd> — Embreagem analógica (trava onde você deixar!)</li>
+              <li><kbd>C</kbd> — Segurar na Meia-Embreagem (ponto verde)</li>
+              <li><kbd>W</kbd> / <kbd>S</kbd> — Acelerador / Freio · <kbd>A</kbd> <kbd>D</kbd> — Volante</li>
+              <li><kbd>Espaço</kbd> — Freio de Mão · <kbd>R</kbd> — Ligar Motor · <kbd>V</kbd> — Câmera</li>
+              <li>🎮 <strong>Controle (Gamepad):</strong> Gatilho <kbd>LT</kbd> = Embreagem analógica!</li>
+            </ul>
+          </div>
+          <div class="control-group">
+            <h3>Câmbio Real em H (Mouse)</h3>
+            <ul>
+              <li>Segure <strong>Botão Esquerdo do Mouse</strong> para pegar na alavanca</li>
+              <li>Mova o mouse no formato <strong>H real</strong>:
+                <div class="mini-h-diagram">
+                  <span>1</span><span>3</span><span>5</span>
+                  <span class="bar">└</span><span class="bar">N</span><span class="bar">┘</span>
+                  <span>2</span><span>4</span><span class="rev">R</span>
+                </div>
+              </li>
+              <li>Pise na <strong>Embreagem (<kbd>Shift</kbd>)</strong> antes de engatar, senão arranha!</li>
+            </ul>
+          </div>
+        </div>
+
+        <button id="btn-start" class="primary-btn">Entrar no Carro e Começar</button>
+      </div>
+    </div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <!-- Top Left: Stage Selector & Info -->
+      <div class="hud-top-left">
+        <div class="stage-pill">
+          <span id="stage-number">FASE 1 / 6</span>
+          <strong id="stage-title">Saída de Ré na Calçada Descida</strong>
+        </div>
+        <div class="stage-actions">
+          <select id="stage-select" title="Escolher fase">
+            <option value="0">1. Saída de Ré na Guia</option>
+            <option value="1">2. Primeira Saída e Alinhamento</option>
+            <option value="2">3. Parada no Semáforo</option>
+            <option value="3">4. Troca de Marchas (1ª → 2ª → 3ª)</option>
+            <option value="4">5. Controle na Ladeira</option>
+            <option value="5">6. Lombada e Estacionamento</option>
+          </select>
+          <button id="btn-reset-stage" title="Reiniciar fase atual">↺ Reiniciar</button>
+          <button id="btn-camera" title="Trocar câmera (V)">🎥 Câmera: 3ª Pessoa</button>
+          <button id="btn-mute" title="Ativar/Silenciar som">🔊 Som</button>
+        </div>
+      </div>
+
+      <!-- Top Center: Live Instructor Guidance -->
+      <div class="hud-instructor">
+        <div id="instructor-step" class="instructor-step">Objetivo atual...</div>
+        <div id="instructor-tip" class="instructor-tip">Dica do instrutor...</div>
+      </div>
+
+      <!-- Center Alerts (Stall, Grind, Stage Complete) -->
+      <div id="center-alert" class="center-alert hidden"></div>
+
+      <!-- Stall Banner -->
+      <div id="stall-banner" class="stall-banner hidden">
+        <div class="stall-icon">⚠️</div>
+        <div>
+          <strong>O CARRO MORREU!</strong>
+          <p>Pise na embreagem (<kbd>Shift</kbd>) ou coloque em Neutro e aperte <kbd>R</kbd> para dar partida.</p>
+        </div>
+        <button id="btn-ignite" class="ignite-btn">Dar Partida (R)</button>
+      </div>
+
+      <!-- Stage Complete Modal -->
+      <div id="stage-complete" class="stage-complete hidden">
+        <div class="complete-badge">FASE CONCLUÍDA!</div>
+        <h2 id="complete-title">Mandou bem!</h2>
+        <p id="complete-stats"></p>
+        <div class="complete-buttons">
+          <button id="btn-next-stage" class="primary-btn">Continuar para Próxima Fase →</button>
+          <button id="btn-replay-stage" class="secondary-btn">Repetir Fase</button>
+        </div>
+      </div>
+
+      <!-- Bottom Left: Pedals + Bite Point Meter -->
+      <div class="hud-pedals">
+        <div class="pedal-col">
+          <div id="val-clutch-pct" class="clutch-pct">0%</div>
+          <div class="pedal-bar-wrap clutch-wrap">
+            <div class="bite-zone" title="Zona do Ponto de Embreagem (Meia-Embreagem)">
+              <span>PONTO</span>
+            </div>
+            <div id="bar-clutch" class="pedal-fill clutch-fill"></div>
+          </div>
+          <span class="pedal-label">EMBR.<br><kbd>Shift</kbd> <kbd>C</kbd><br><small>Scroll / Q·E</small></span>
+        </div>
+        <div class="pedal-col">
+          <div class="pedal-bar-wrap">
+            <div id="bar-brake" class="pedal-fill brake-fill"></div>
+          </div>
+          <span class="pedal-label">FREIO<br><kbd>S</kbd></span>
+        </div>
+        <div class="pedal-col">
+          <div class="pedal-bar-wrap">
+            <div id="bar-gas" class="pedal-fill gas-fill"></div>
+          </div>
+          <span class="pedal-label">ACEL.<br><kbd>W</kbd></span>
+        </div>
+        <div class="extra-indicators">
+          <div id="ind-handbrake" class="ind-badge">🅿️ FREIO MÃO (<kbd>Espaço</kbd>)</div>
+          <div id="ind-engine" class="ind-badge active">🔑 MOTOR LIGADO</div>
+          <div id="ind-slope" class="ind-badge">📐 INCLINAÇÃO: 0%</div>
+          <div id="ind-curb" class="ind-badge hidden">🧱 PNEU NA GUIA!</div>
+        </div>
+      </div>
+
+      <!-- Bottom Center: Tachometer & Speedometer -->
+      <div class="hud-cluster">
+        <div class="gauge-box">
+          <svg viewBox="0 0 120 80" class="gauge-svg">
+            <path d="M 15 68 A 48 48 0 0 1 105 68" fill="none" stroke="#2a3140" stroke-width="10" stroke-linecap="round"/>
+            <path d="M 88 26 A 48 48 0 0 1 105 68" fill="none" stroke="#ef4444" stroke-width="10" stroke-linecap="round" opacity="0.6"/>
+            <path id="rpm-arc" d="M 15 68 A 48 48 0 0 1 105 68" fill="none" stroke="#38bdf8" stroke-width="10" stroke-linecap="round" stroke-dasharray="145" stroke-dashoffset="145"/>
+          </svg>
+          <div class="gauge-value" id="val-rpm">850</div>
+          <div class="gauge-unit">RPM</div>
+        </div>
+
+        <div class="gear-readout">
+          <div id="val-gear" class="gear-big">N</div>
+          <div id="val-speed" class="speed-val">0 <span>km/h</span></div>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Interactive Mouse H-Shifter -->
+      <div class="hud-shifter" id="shifter-widget">
+        <div class="shifter-header">
+          <span>CÂMBIO (Segure Clique Esq.)</span>
+          <span id="shifter-clutch-dot" class="clutch-dot">Embreagem</span>
+        </div>
+        <div class="shifter-gate">
+          <!-- Gate labels -->
+          <span class="g-lbl g1">1</span>
+          <span class="g-lbl g3">3</span>
+          <span class="g-lbl g5">5</span>
+          <span class="g-lbl g2">2</span>
+          <span class="g-lbl g4">4</span>
+          <span class="g-lbl gR">R</span>
+
+          <!-- H-Gate SVG Channels -->
+          <svg viewBox="0 0 160 120" class="gate-svg">
+            <!-- Horizontal neutral channel -->
+            <line x1="30" y1="60" x2="130" y2="60" stroke="#334155" stroke-width="14" stroke-linecap="round"/>
+            <!-- Vertical channels -->
+            <line x1="30" y1="22" x2="30" y2="98" stroke="#334155" stroke-width="14" stroke-linecap="round"/>
+            <line x1="80" y1="22" x2="80" y2="98" stroke="#334155" stroke-width="14" stroke-linecap="round"/>
+            <line x1="130" y1="22" x2="130" y2="98" stroke="#334155" stroke-width="14" stroke-linecap="round"/>
+            <!-- Inner darker track -->
+            <line x1="30" y1="60" x2="130" y2="60" stroke="#0f172a" stroke-width="8" stroke-linecap="round"/>
+            <line x1="30" y1="22" x2="30" y2="98" stroke="#0f172a" stroke-width="8" stroke-linecap="round"/>
+            <line x1="80" y1="22" x2="80" y2="98" stroke="#0f172a" stroke-width="8" stroke-linecap="round"/>
+            <line x1="130" y1="22" x2="130" y2="98" stroke="#0f172a" stroke-width="8" stroke-linecap="round"/>
+          </svg>
+
+          <!-- Physical movable knob -->
+          <div id="shifter-knob" class="shifter-knob">N</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
