@@ -1,24 +1,32 @@
-import { getGroundHeight, getGroundSlope, getWheelObstacleInfo, DRIVEWAY } from '../world/terrain.js';
+import { getGroundHeight, getGroundSlope, getWheelObstacleInfo, DRIVEWAY, WORLD_MIN_Z } from '../world/terrain.js';
 
-// Gear ratios for a realistic Brazilian 1.0/1.4 manual hatchback
+// Realistic 1.4/1.6 Brazilian manual hatchback gear ratios
+// With FINAL_DRIVE = 4.06 and WHEEL_RADIUS = 0.315m (circ = 1.979m):
+//   R (-3.55): ~29 km/h @ 3500 RPM, ~42 km/h max
+//   1 ( 3.65): ~24 km/h @ 3000 RPM, ~49 km/h @ 6200 RPM
+//   2 ( 2.05): ~43 km/h @ 3000 RPM, ~88 km/h @ 6200 RPM
+//   3 ( 1.36): ~64 km/h @ 3000 RPM, ~133 km/h @ 6200 RPM
+//   4 ( 1.02): ~86 km/h @ 3000 RPM, ~165 km/h (drag limited)
+//   5 ( 0.81): ~108 km/h @ 3000 RPM, ~178 km/h (drag limited)
 export const GEAR_RATIOS = {
   R: -3.55,
   N: 0,
   '1': 3.65,
   '2': 2.05,
-  '3': 1.38,
+  '3': 1.36,
   '4': 1.02,
-  '5': 0.80,
+  '5': 0.81,
 };
 
-const FINAL_DRIVE = 4.15;
-const WHEEL_RADIUS = 0.31; // meters
-const CAR_MASS = 1080;     // kg
-const WHEELBASE = 2.52;    // meters
+const FINAL_DRIVE = 4.06;
+const WHEEL_RADIUS = 0.315; // meters
+const CAR_MASS = 1080;      // kg
+const WHEELBASE = 2.52;     // meters
 const GRAVITY = 9.81;
 
 const IDLE_RPM = 850;
-const STALL_RPM = 460;
+const STALL_RPM = 450;
+const REV_LIMIT_RPM = 6350;
 const MAX_RPM = 6500;
 
 export class CarPhysics {
@@ -45,7 +53,7 @@ export class CarPhysics {
     this.gear = 'N';
 
     // Pedals (0..1)
-    this.clutch = 0;         // 0 = released (engaged), 1 = fully pressed (disengaged)
+    this.clutch = 0;          // 0 = released (engaged), 1 = fully pressed (disengaged)
     this.clutchTarget = null; // When non-null, holds clutch at exact analog % (Scroll / Q-E)
     this.gas = 0;
     this.brake = 0;
@@ -53,7 +61,7 @@ export class CarPhysics {
 
     // Telemetry & feedback flags
     this.inBiteZone = false;
-    this.biteAmount = 0;     // 0..1 how strongly clutch is transmitting torque
+    this.biteAmount = 0;
     this.isShuddering = false;
     this.onCurb = false;
     this.onLombada = false;
@@ -68,35 +76,44 @@ export class CarPhysics {
   }
 
   /**
-   * Engine torque curve (Nm) as a function of RPM.
+   * Realistic 1.6L 4-cylinder torque curve (Nm) with soft rev-limiter and engine braking.
    */
   getEngineTorque(rpm, throttle) {
     if (this.engineState !== 'RUNNING') return 0;
-    // Realistic 1.4 hatchback torque curve: strong low-end response + ECU idle anti-stall creep
-    const norm = Math.max(0, Math.min(1, (rpm - 500) / 5500));
-    const maxTorque = 115 + 55 * Math.sin(norm * Math.PI * 0.85);
-    // Modern ECU idle air valve adds anti-stall creep torque around idle (allows smooth flat meia-embreagem!)
-    const idleAssist = rpm < IDLE_RPM + 220 ? Math.min(48, (IDLE_RPM + 220 - rpm) * 0.16) : 0;
-    const engineBrake = (1 - throttle) * (rpm > IDLE_RPM + 100 ? (rpm - IDLE_RPM - 100) * 0.012 : 0);
-    return maxTorque * Math.pow(throttle, 0.85) + idleAssist - engineBrake;
+
+    // Soft fuel-cut rev limiter above 6250 RPM
+    if (rpm >= REV_LIMIT_RPM) {
+      return -28;
+    }
+
+    // Torque curve: ~110 Nm at 1000 RPM, peaking ~152 Nm around 3800-4500 RPM, tapering slightly near redline
+    const norm = Math.max(0, Math.min(1, (rpm - 600) / 5600));
+    const peakCurve = 108 + 46 * Math.sin(norm * Math.PI * 0.88);
+    const limiterFade = rpm > 6000 ? Math.max(0, 1 - (rpm - 6000) / 350) : 1;
+
+    // Modern ECU idle air valve adds anti-stall creep torque around idle
+    const idleAssist = rpm < IDLE_RPM + 200 ? Math.min(44, (IDLE_RPM + 200 - rpm) * 0.16) : 0;
+
+    // Realistic engine braking (freio motor!) when foot is off the gas above idle
+    const engineBrake =
+      (1 - throttle) * (rpm > IDLE_RPM + 150 ? Math.min(58, (rpm - IDLE_RPM - 150) * 0.015) : 0);
+
+    return peakCurve * Math.pow(throttle, 0.85) * limiterFade + idleAssist - engineBrake;
   }
 
   /**
-   * Computes clutch engagement factor (0 = fully disengaged, 1 = fully locked)
-   * with a tactile bite zone between pedal 0.32 and 0.72.
+   * Clutch engagement factor (0 = fully disengaged, 1 = fully locked)
+   * with a tactile bite zone between pedal 0.30 and 0.72.
    */
   getClutchEngagement() {
-    // clutch pedal: 1.0 = floor (disengaged), 0.0 = top (engaged)
     if (this.clutch >= 0.72) return 0;
     if (this.clutch <= 0.30) return 1;
-    // Smooth S-curve across the bite zone (0.30 .. 0.72)
     const t = (0.72 - this.clutch) / (0.72 - 0.30);
     return t * t * (3 - 2 * t);
   }
 
   tryStartEngine() {
     if (this.engineState === 'RUNNING') return true;
-    // Real car rule: must be in Neutral OR clutch pressed > 70%
     if (this.gear !== 'N' && this.clutch < 0.7) {
       return false;
     }
@@ -116,67 +133,62 @@ export class CarPhysics {
     this.curbHitEvent = false;
     this.stallEvent = false;
 
-    // 1. Progressive & Analog Clutch Modulation:
-    // Priority: Gamepad analog trigger > Shift (floor) > C (bite hold) > Q/E fine step > Scroll hold > smooth release
+    // 1. Progressive & Analog Clutch Modulation
     if (inputs.gamepadClutch !== null && inputs.gamepadClutch > 0.02) {
       this.clutchTarget = null;
       this.clutch = inputs.gamepadClutch;
     } else if (inputs.clutchDown) {
-      // Shift floors the clutch quickly; clears manual hold so releasing Shift releases naturally
-      // unless the user is holding C (bite-point catch)
       this.clutchTarget = null;
       this.clutch = Math.min(1, this.clutch + safeDt * 4.5);
     } else if (inputs.clutchBiteHold) {
-      // Holding C smoothly catches and holds the pedal right in the sweet spot (48% = meia-embreagem!)
       this.clutchTarget = null;
       const biteSweetSpot = 0.48;
       this.clutch += (biteSweetSpot - this.clutch) * Math.min(1, safeDt * 7.0);
     } else if (inputs.clutchStepDown || inputs.clutchStepUp) {
-      // Q (press slowly) / E (release slowly) acts like an analog slider that stays where you leave it!
       const dir = (inputs.clutchStepDown ? 1 : 0) - (inputs.clutchStepUp ? 1 : 0);
       const base = this.clutchTarget !== null ? this.clutchTarget : this.clutch;
       const next = Math.max(0, Math.min(1, base + dir * safeDt * 0.65));
       this.clutchTarget = next <= 0.01 ? null : next;
       this.clutch = next;
     } else if (this.clutchTarget !== null) {
-      // Scroll-wheel or Q/E locked position: hold steady like your left foot!
       this.clutch += (this.clutchTarget - this.clutch) * Math.min(1, safeDt * 16);
     } else {
-      // Normal release after letting go of Shift: slows gently through the bite zone (0.30..0.72)
       const inBite = this.clutch > 0.28 && this.clutch < 0.74;
       const releaseRate = inBite ? 0.55 : 1.75;
       this.clutch = Math.max(0, this.clutch - safeDt * releaseRate);
     }
 
-    // Gas pedal (gamepad analog or progressive keyboard)
+    // Gas pedal
     if (inputs.gamepadGas !== null && inputs.gamepadGas > 0.02) {
       this.gas = inputs.gamepadGas;
     } else if (inputs.gasDown) {
-      this.gas = Math.min(1, this.gas + safeDt * 2.4);
+      this.gas = Math.min(1, this.gas + safeDt * 2.6);
     } else {
-      this.gas = Math.max(0, this.gas - safeDt * 4.2);
+      this.gas = Math.max(0, this.gas - safeDt * 4.5);
     }
 
-    // Brake pedal (gamepad analog or progressive keyboard)
+    // Brake pedal
     if (inputs.gamepadBrake !== null && inputs.gamepadBrake > 0.02) {
       this.brake = inputs.gamepadBrake;
     } else if (inputs.brakeDown) {
-      this.brake = Math.min(1, this.brake + safeDt * 3.2);
+      this.brake = Math.min(1, this.brake + safeDt * 3.4);
     } else {
-      this.brake = Math.max(0, this.brake - safeDt * 5.0);
+      this.brake = Math.max(0, this.brake - safeDt * 5.2);
     }
 
-    // Steering (gamepad analog or smooth keyboard with self-centering)
-    const maxSteer = 0.55; // ~31.5 deg
+    // Steering (speed-sensitive max angle so high-speed 100+ km/h highway driving stays stable!)
+    const speedKmh = Math.abs(this.speed) * 3.6;
+    const maxSteer = speedKmh > 40 ? Math.max(0.14, 0.55 - (speedKmh - 40) * 0.0045) : 0.55;
     if (inputs.gamepadSteer !== null && Math.abs(inputs.gamepadSteer) > 0.06) {
       this.steerAngle = -inputs.gamepadSteer * maxSteer;
     } else {
       const steerTarget = (inputs.steerLeft ? 1 : 0) - (inputs.steerRight ? 1 : 0);
       if (steerTarget !== 0) {
-        this.steerAngle += steerTarget * safeDt * 2.0;
+        const steerRate = speedKmh > 50 ? 1.15 : 2.0;
+        this.steerAngle += steerTarget * safeDt * steerRate;
         this.steerAngle = Math.max(-maxSteer, Math.min(maxSteer, this.steerAngle));
       } else {
-        const centerRate = 1.8 + Math.abs(this.speed) * 0.35;
+        const centerRate = 1.9 + Math.abs(this.speed) * 0.25;
         if (Math.abs(this.steerAngle) < centerRate * safeDt) {
           this.steerAngle = 0;
         } else {
@@ -258,7 +270,7 @@ export class CarPhysics {
     this.slopePercent = Math.round(forwardSlope * 100);
     const gravityForce = -CAR_MASS * GRAVITY * Math.sin(Math.atan(forwardSlope));
 
-    // 5. Clutch & Drivetrain coupling
+    // 5. Realistic Clutch & Drivetrain Coupling
     const engagement = this.getClutchEngagement();
     this.biteAmount = engagement;
     this.inBiteZone = this.clutch > 0.30 && this.clutch < 0.72;
@@ -278,32 +290,39 @@ export class CarPhysics {
 
       if (!isInGear || engagement < 0.01) {
         // Free-revving engine (Neutral or clutch floored)
-        const freeTarget = IDLE_RPM + this.gas * (MAX_RPM - IDLE_RPM);
+        const freeTarget = IDLE_RPM + this.gas * (REV_LIMIT_RPM - IDLE_RPM);
         const revRate = this.gas > 0.05 ? 6.5 : 3.2;
         this.rpm += (freeTarget - this.rpm) * Math.min(1, safeDt * revRate);
-      } else {
-        // Clutch is transmitting torque between engine and wheels!
-        const rpmDiff = this.rpm - targetEngineRpmFromWheels;
-        // Progressive clutch torque capacity: smooth controllable creep in bite zone, firm lockup when released
-        const maxClutchTorque = 175 * engagement;
-        const clutchTorque = Math.max(-maxClutchTorque, Math.min(maxClutchTorque, rpmDiff * 0.14 * engagement));
-
-        // Force delivered to the road by the tires
-        const wheelTorque = clutchTorque * totalRatio * 0.90;
+      } else if (engagement >= 0.88 && Math.abs(this.rpm - targetEngineRpmFromWheels) < 650) {
+        // LOCKED CLUTCH: direct mechanical transmission from engine to wheels!
+        // Gives authentic real-world speeds & acceleration in 1st through 5th gear + real engine braking!
+        const wheelTorque = engineTorque * totalRatio * 0.90;
         driveForce = wheelTorque / WHEEL_RADIUS;
 
-        // Engine RPM response: engine torque pushes RPM up, clutch load pulls RPM toward wheel speed
-        const netEngineTorque = engineTorque - clutchTorque;
-        const engineInertia = 0.24; // kg*m^2
+        // RPM stays mechanically coupled to wheel speed
+        this.rpm += (targetEngineRpmFromWheels - this.rpm) * Math.min(1, safeDt * 18);
+        this.rpm = Math.min(MAX_RPM, this.rpm);
+      } else {
+        // SLIPPING CLUTCH (bite zone / launch / downshift rev-match):
+        const rpmDiff = this.rpm - targetEngineRpmFromWheels;
+        const maxClutchTorque = 185 * engagement;
+        const slipTorque = Math.max(-maxClutchTorque, Math.min(maxClutchTorque, rpmDiff * 0.16 * engagement));
+        // Blend in direct engine torque as engagement nears lockup so there's zero dead-spot
+        const directBlend = Math.max(0, (engagement - 0.55) / 0.45);
+        const transmittedTorque = slipTorque * (1 - directBlend * 0.5) + engineTorque * directBlend * 0.5;
+
+        const wheelTorque = transmittedTorque * totalRatio * 0.90;
+        driveForce = wheelTorque / WHEEL_RADIUS;
+
+        const netEngineTorque = engineTorque - slipTorque;
+        const engineInertia = 0.24;
         const rpmAccel = (netEngineTorque / engineInertia) * (60 / (2 * Math.PI)) * 0.12;
         this.rpm += rpmAccel * safeDt;
 
-        // Blend tightly toward wheel RPM when clutch is fully engaged (> 0.85)
         if (engagement > 0.85) {
-          this.rpm += (targetEngineRpmFromWheels - this.rpm) * Math.min(1, safeDt * 7.5 * engagement);
+          this.rpm += (targetEngineRpmFromWheels - this.rpm) * Math.min(1, safeDt * 10 * engagement);
         }
 
-        // Prevent revving above limiter
         this.rpm = Math.min(MAX_RPM, this.rpm);
       }
 
@@ -311,7 +330,6 @@ export class CarPhysics {
       this.isShuddering = isInGear && engagement > 0.25 && this.rpm < 720 && this.rpm >= STALL_RPM;
 
       if (isInGear && engagement > 0.35 && this.rpm < STALL_RPM) {
-        // Engine stalled!
         this.engineState = 'STALLED';
         this.rpm = 0;
         this.stallEvent = true;
@@ -325,31 +343,25 @@ export class CarPhysics {
         }
       }
 
-      // Keep idle stable when not stalled
       if (this.engineState === 'RUNNING' && (!isInGear || engagement < 0.2)) {
         this.rpm = Math.max(IDLE_RPM - 30, this.rpm);
       }
     } else if (this.engineState === 'STALLED') {
       this.rpm = Math.max(0, this.rpm - safeDt * 2000);
-      // Stalled engine in gear acts as strong engine braking
       if (isInGear && engagement > 0.2) {
         driveForce = -Math.sign(this.speed) * 2800 * engagement;
       }
     }
 
-    // 6. Resistances: Rolling resistance, Aerodynamic drag, Curb snag, Brakes, Handbrake
-    const rollingRes = 180;
-    const aeroDrag = 0.45 * this.speed * Math.abs(this.speed);
-    const brakeForce = this.brake * 8200 + (this.handbrake ? 6500 : 0);
+    // 6. Resistances: Rolling resistance, Aerodynamic drag (realistic CdA for 1.6 hatchback), Curb snag, Brakes
+    const rollingRes = 165;
+    const aeroDrag = 0.36 * this.speed * Math.abs(this.speed);
+    const brakeForce = this.brake * 9200 + (this.handbrake ? 6800 : 0);
 
-    // Total longitudinal force before friction clamping
     let netForce = driveForce + gravityForce - aeroDrag;
-
-    // Opposing resistance (rolling + curb snag + brakes)
     const totalResist = rollingRes + totalCurbResistance + brakeForce;
 
     if (Math.abs(this.speed) < 0.06) {
-      // Static friction check: car only starts moving if netForce overcomes static resistance
       if (Math.abs(netForce) <= totalResist) {
         this.speed = 0;
       } else {
@@ -361,14 +373,13 @@ export class CarPhysics {
       const prevSign = Math.sign(this.speed);
       const accel = (netForce - resistDir * totalResist) / CAR_MASS;
       this.speed += accel * safeDt;
-      // Prevent brake/friction from reversing the car's direction
       if (Math.sign(this.speed) !== prevSign && Math.abs(driveForce + gravityForce) < totalResist) {
         this.speed = 0;
       }
     }
 
-    // Clamp max reverse/forward speed
-    this.speed = Math.max(-10, Math.min(28, this.speed));
+    // Realistic max reverse (~42 km/h) and forward (~185 km/h) bounds
+    this.speed = Math.max(-12, Math.min(52, this.speed));
 
     // 7. Integrate bicycle kinematics (position & yaw)
     if (Math.abs(this.speed) > 0.001) {
@@ -380,11 +391,10 @@ export class CarPhysics {
       this.x += newFwdX * this.speed * safeDt;
       this.z += newFwdZ * this.speed * safeDt;
 
-      // Wheel visual spin
       this.wheelSpin += (this.speed / WHEEL_RADIUS) * safeDt;
     }
 
-    // Keep car inside world bounds (gentle curb/wall containment)
+    // Keep car inside world bounds
     const maxRightX = (this.z >= DRIVEWAY.zMin - 0.8 && this.z <= DRIVEWAY.zMax + 0.8) ? 13.5 : 5.6;
     const minLeftX = -5.6;
     if (this.x > maxRightX) {
@@ -397,12 +407,11 @@ export class CarPhysics {
     if (this.z > 12) {
       this.z = 12;
       this.speed *= 0.3;
-    } else if (this.z < -372) {
-      this.z = -372;
+    } else if (this.z < WORLD_MIN_Z + 8) {
+      this.z = WORLD_MIN_Z + 8;
       this.speed *= 0.3;
     }
 
-    // Update ground height smoothly
     const targetY = (frontY + rearY) * 0.5;
     this.y += (targetY - this.y) * Math.min(1, safeDt * 18);
   }

@@ -5,7 +5,7 @@ import { HPatternShifter } from './controls/shifter.js';
 import { EngineAudio } from './audio/engineAudio.js';
 import { createCarMesh } from './world/carMesh.js';
 import { buildWorld } from './world/worldBuilder.js';
-import { STAGES } from './stages/stages.js';
+import { STAGES, FREE_ROAM_SPOTS, updateFreeRoam } from './stages/stages.js';
 
 // === 1. THREE.JS RENDERER & SCENE SETUP (r186 conventions) ===
 const canvas = document.getElementById('game-canvas');
@@ -206,8 +206,10 @@ function updateCamera(dt, snap = false) {
   camera.lookAt(camLookSmooth);
 }
 
-// === 5. STAGE MANAGER ===
+// === 5. STAGE & FREE ROAM MANAGER ===
 let currentStageIdx = 0;
+let isFreeRoam = false;
+let currentFreeSpot = FREE_ROAM_SPOTS[0];
 let stageState = {};
 let stageCompleted = false;
 let gameStarted = false;
@@ -215,6 +217,7 @@ let gameStarted = false;
 const elStageNum = document.getElementById('stage-number');
 const elStageTitle = document.getElementById('stage-title');
 const elStageSelect = document.getElementById('stage-select');
+const elFreeTeleportBar = document.getElementById('free-teleport-bar');
 const elInstStep = document.getElementById('instructor-step');
 const elInstTip = document.getElementById('instructor-tip');
 const elCompleteModal = document.getElementById('stage-complete');
@@ -222,20 +225,55 @@ const elCompleteTitle = document.getElementById('complete-title');
 const elCompleteStats = document.getElementById('complete-stats');
 const elBtnNext = document.getElementById('btn-next-stage');
 
+// Build Quick-Teleport buttons for Free Roam Mode
+for (const spot of FREE_ROAM_SPOTS) {
+  const btn = document.createElement('button');
+  btn.textContent = spot.label;
+  btn.addEventListener('click', () => {
+    currentFreeSpot = spot;
+    car.reset(spot.x, spot.z, spot.yaw);
+    car.handbrake = !!spot.handbrake;
+    shifter.setGearImmediate(spot.gear || 'N');
+    updateCamera(0.016, true);
+    showAlert(`📍 Teleportado para: ${spot.label}`, 1600);
+  });
+  elFreeTeleportBar.appendChild(btn);
+}
+
+function enterFreeRoam(spot = FREE_ROAM_SPOTS[0]) {
+  isFreeRoam = true;
+  currentFreeSpot = spot;
+  stageCompleted = false;
+  elCompleteModal.classList.add('hidden');
+  elFreeTeleportBar.classList.remove('hidden');
+
+  car.reset(spot.x, spot.z, spot.yaw);
+  car.handbrake = !!spot.handbrake;
+  shifter.setGearImmediate(spot.gear || 'N');
+  updateCamera(0.016, true);
+
+  world.setBeacon(0, 0, 0x22c55e, false);
+  elStageNum.textContent = 'MODO LIVRE';
+  elStageTitle.textContent = 'Treino Aberto (950m de Mapa)';
+  elStageSelect.value = 'free';
+}
+
 function loadStage(idx, continuous = false) {
+  isFreeRoam = false;
   currentStageIdx = idx;
   const stage = STAGES[idx];
   stageState = {};
   stageCompleted = false;
   elCompleteModal.classList.add('hidden');
+  elFreeTeleportBar.classList.add('hidden');
 
   if (!continuous) {
     car.reset(stage.spawn.x, stage.spawn.z, stage.spawn.yaw);
     car.handbrake = !!stage.spawn.handbrake;
-    shifter.setGearImmediate(stage.spawn.gear || 'N');
+    // Always spawn safely in Neutral when starting from 0 km/h so the engine doesn't stall on spawn
+    shifter.setGearImmediate('N');
     updateCamera(0.016, true);
   } else {
-    // Keep car's current position & velocity for seamless continuous progression!
     car.stallsCount = 0;
     car.grindsCount = 0;
     car.lombadaMaxSpeed = 0;
@@ -277,12 +315,28 @@ document.getElementById('btn-start').addEventListener('click', () => {
   loadStage(0, false);
 });
 
+document.getElementById('btn-start-free').addEventListener('click', () => {
+  audio.init();
+  gameStarted = true;
+  elStartOverlay.classList.add('hidden');
+  elHud.classList.remove('hidden');
+  enterFreeRoam(FREE_ROAM_SPOTS[4]); // Starts on the open expressway/street ready to drive, or teleport anywhere!
+});
+
 elStageSelect.addEventListener('change', (e) => {
-  loadStage(Number(e.target.value), false);
+  if (e.target.value === 'free') {
+    enterFreeRoam(FREE_ROAM_SPOTS[0]);
+  } else {
+    loadStage(Number(e.target.value), false);
+  }
 });
 
 document.getElementById('btn-reset-stage').addEventListener('click', () => {
-  loadStage(currentStageIdx, false);
+  if (isFreeRoam) {
+    enterFreeRoam(currentFreeSpot);
+  } else {
+    loadStage(currentStageIdx, false);
+  }
 });
 
 document.getElementById('btn-camera').addEventListener('click', cycleCamera);
@@ -414,8 +468,14 @@ function animate() {
 
     audio.update(car.rpm, car.gas, car.engineState, car.isShuddering);
 
-    // Stage logic
-    if (!stageCompleted) {
+    // Stage or Free Roam logic
+    if (isFreeRoam) {
+      const res = updateFreeRoam(car, world, elapsed);
+      if (res) {
+        if (res.step) elInstStep.textContent = res.step;
+        if (res.tip) elInstTip.textContent = res.tip;
+      }
+    } else if (!stageCompleted) {
       const stage = STAGES[currentStageIdx];
       const res = stage.update(car, stageState, world, dt);
       if (res) {

@@ -48,7 +48,10 @@
           </div>
         </div>
 
-        <button id="btn-start" class="primary-btn">Entrar no Carro e Começar</button>
+        <div class="start-buttons">
+          <button id="btn-start" class="primary-btn">🎯 Modo Fases (10 Níveis Contínuos)</button>
+          <button id="btn-start-free" class="secondary-btn free-btn">🛣️ Modo Livre (Treino Aberto)</button>
+        </div>
       </div>
     </div>
 
@@ -61,18 +64,24 @@
           <strong id="stage-title">Saída de Ré na Calçada Descida</strong>
         </div>
         <div class="stage-actions">
-          <select id="stage-select" title="Escolher fase">
-            <option value="0">1. Saída de Ré na Guia</option>
+          <select id="stage-select" title="Escolher fase ou Modo Livre">
+            <option value="free">🛣️ MODO LIVRE (Treino)</option>
+            <option value="0" selected>1. Saída de Ré na Guia</option>
             <option value="1">2. Primeira Saída e Alinhamento</option>
             <option value="2">3. Parada no Semáforo</option>
             <option value="3">4. Troca de Marchas (1ª → 2ª → 3ª)</option>
             <option value="4">5. Controle na Ladeira</option>
-            <option value="5">6. Lombada e Estacionamento</option>
+            <option value="5">6. Lombada e Redução (3ª → 2ª)</option>
+            <option value="6">7. Descida no Freio Motor (2ª)</option>
+            <option value="7">8. Via Expressa (4ª e 5ª · 100 km/h)</option>
+            <option value="8">9. Frenagem da Expressa + Sinal</option>
+            <option value="9">10. Estacionamento Final</option>
           </select>
-          <button id="btn-reset-stage" title="Reiniciar fase atual">↺ Reiniciar</button>
+          <button id="btn-reset-stage" title="Reiniciar posição atual">↺ Reiniciar</button>
           <button id="btn-camera" title="Trocar câmera (V)">🎥 Câmera: 3ª Pessoa</button>
           <button id="btn-mute" title="Ativar/Silenciar som">🔊 Som</button>
         </div>
+        <div id="free-teleport-bar" class="free-teleport-bar hidden"></div>
       </div>
 
       <!-- Top Center: Live Instructor Guidance -->
